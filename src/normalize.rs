@@ -72,7 +72,6 @@ where
 }
 
 #[inline]
-#[allow(unsafe_code)]
 fn decompose<D, F>(c: char, decompose_char: D, mut emit_char: F)
 where
     D: Fn(char) -> Option<&'static [char]>,
@@ -86,10 +85,7 @@ where
 
     // Perform decomposition for Hangul
     if is_hangul_syllable(c) {
-        // Safety: Hangul Syllables invariant checked by is_hangul_syllable above
-        unsafe {
-            decompose_hangul(c, emit_char);
-        }
+        decompose_hangul(c, emit_char);
         return;
     }
 
@@ -132,39 +128,30 @@ const T_LAST: u32 = T_BASE + T_COUNT - 1;
 // i.e. `T_BASE + 1 ..= T_LAST`.
 const T_FIRST: u32 = T_BASE + 1;
 
-// Safety-usable invariant: This ensures that c is a valid Hangul Syllable character (U+AC00..U+D7AF)
+// Whether `c` is a precomposed Hangul syllable (U+AC00..=U+D7A3)
 pub(crate) fn is_hangul_syllable(c: char) -> bool {
-    // Safety: This checks the range 0xAC00 (S_BASE) to 0xD7A4 (S_BASE + S_COUNT), upholding the safety-usable invariant
     (c as u32) >= S_BASE && (c as u32) < (S_BASE + S_COUNT)
 }
 
 // Decompose a precomposed Hangul syllable
-// Safety: `s` MUST be a valid Hangul Syllable character, between U+AC00..U+D7AF
-#[allow(unsafe_code, unused_unsafe)]
+// `s` must be a Hangul syllable, as checked by `is_hangul_syllable`
 #[inline(always)]
-unsafe fn decompose_hangul<F>(s: char, mut emit_char: F)
+fn decompose_hangul<F>(s: char, mut emit_char: F)
 where
     F: FnMut(char),
 {
-    // This will be at most 0x2baf, the size of the Hangul Syllables block
+    // For a Hangul syllable the results are always in the Hangul Jamo block, U+1100..=U+11FF
+    let jamo = |c: u32| char::from_u32(c).expect("Hangul Jamo are valid chars");
+
     let s_index = s as u32 - S_BASE;
-    // This will be at most 0x2baf / (21 * 28), 19
     let l_index = s_index / N_COUNT;
-    unsafe {
-        // Safety: L_BASE (0x1100) plus at most 19 is still going to be in range for a valid Unicode code point in the BMP (< 0xD800)
-        emit_char(char::from_u32_unchecked(L_BASE + l_index));
+    let v_index = (s_index % N_COUNT) / T_COUNT;
+    let t_index = s_index % T_COUNT;
 
-        // Safety: This will be at most (N_COUNT - 1) / T_COUNT = (V*T - 1) / T, which gives us an upper bound of V_COUNT = 21
-        let v_index = (s_index % N_COUNT) / T_COUNT;
-        // Safety: V_BASE (0x1161) plus at most 21 is still going to be in range for a valid Unicode code point in the BMP (< 0xD800)
-        emit_char(char::from_u32_unchecked(V_BASE + v_index));
-
-        // Safety: This will be at most T_COUNT - 1 (27)
-        let t_index = s_index % T_COUNT;
-        if t_index > 0 {
-            // Safety: T_BASE (0x11A7) plus at most 27 is still going to be in range for a valid Unicode code point in the BMP (< 0xD800)
-            emit_char(char::from_u32_unchecked(T_BASE + t_index));
-        }
+    emit_char(jamo(L_BASE + l_index));
+    emit_char(jamo(V_BASE + v_index));
+    if t_index > 0 {
+        emit_char(jamo(T_BASE + t_index));
     }
 }
 
@@ -180,7 +167,6 @@ pub(crate) fn hangul_decomposition_length(s: char) -> usize {
 }
 
 // Compose a pair of Hangul Jamo
-#[allow(unsafe_code)]
 #[inline(always)]
 #[allow(ellipsis_inclusive_range_patterns)]
 fn compose_hangul(a: char, b: char) -> Option<char> {
@@ -188,24 +174,14 @@ fn compose_hangul(a: char, b: char) -> Option<char> {
     match (a, b) {
         // Compose a leading consonant and a vowel together into an LV_Syllable
         (L_BASE..=L_LAST, V_BASE..=V_LAST) => {
-            // Safety: based on the above bounds, l_index will be less than or equal to L_COUNT (19)
-            // and v_index will be <= V_COUNT (21)
             let l_index = a - L_BASE;
             let v_index = b - V_BASE;
-            // Safety: This will be <= 19 * (20 * 21) + (21 * 20), which is 8400.
             let lv_index = l_index * N_COUNT + v_index * T_COUNT;
-            // Safety: This is between 0xAC00 and 0xCCD0, which are in range for Hangul Syllables (U+AC00..U+D7AF) and also in range
-            // for BMP unicode
-            let s = S_BASE + lv_index;
-            // Safety: We've verified this is in-range
-            Some(unsafe { char::from_u32_unchecked(s) })
+            char::from_u32(S_BASE + lv_index)
         }
         // Compose an LV_Syllable and a trailing consonant into an LVT_Syllable
         (S_BASE..=S_LAST, T_FIRST..=T_LAST) if (a - S_BASE) % T_COUNT == 0 => {
-            // Safety: a is between 0xAC00 and (0xAC00 + 19 * 21 * 28). b - T_BASE is between 0 and 19.
-            // Adding a number 0 to 19 to a number that is at largest 0xD7A4 will not go out of bounds to 0xD800 (where the
-            // surrogates start), so this is safe.
-            Some(unsafe { char::from_u32_unchecked(a + (b - T_BASE)) })
+            char::from_u32(a + (b - T_BASE))
         }
         _ => None,
     }
@@ -213,7 +189,7 @@ fn compose_hangul(a: char, b: char) -> Option<char> {
 
 #[cfg(test)]
 mod tests {
-    use super::compose_hangul;
+    use super::*;
 
     // Regression test from a bugfix where we were composing an LV_Syllable with
     // T_BASE directly. (We should only compose an LV_Syllable with a character
@@ -221,5 +197,35 @@ mod tests {
     #[test]
     fn test_hangul_composition() {
         assert_eq!(compose_hangul('\u{c8e0}', '\u{11a7}'), None);
+    }
+
+    // Every (L, V) and (L, V, T) combination maps to the next precomposed syllable in code point
+    // order, so walking them all covers the whole block and each input to the conversions above.
+    #[test]
+    fn test_hangul_exhaustive() {
+        let to_char = |c: u32| char::from_u32(c).unwrap();
+        let mut syllables = (S_BASE..=S_LAST).map(to_char);
+        for l in (L_BASE..=L_LAST).map(to_char) {
+            for v in (V_BASE..=V_LAST).map(to_char) {
+                let lv = syllables.next().unwrap();
+                assert_eq!(compose_hangul(l, v), Some(lv));
+                assert_decomposes(lv, &[l, v]);
+                for t in (T_FIRST..=T_LAST).map(to_char) {
+                    let lvt = syllables.next().unwrap();
+                    assert_eq!(compose_hangul(lv, t), Some(lvt));
+                    assert_decomposes(lvt, &[l, v, t]);
+                }
+            }
+        }
+        assert_eq!(syllables.next(), None);
+    }
+
+    fn assert_decomposes(syllable: char, jamo: &[char]) {
+        let mut emitted = 0;
+        decompose_canonical(syllable, |c| {
+            assert_eq!(Some(&c), jamo.get(emitted));
+            emitted += 1;
+        });
+        assert_eq!(emitted, jamo.len());
     }
 }
